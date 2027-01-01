@@ -1,0 +1,17 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Test stand output (raw logs are large; the summarized reports live in docs/)
+results/
+tools/test-stand/results/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+
+# Local logs
+*.log

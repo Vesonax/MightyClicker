@@ -1,0 +1,15 @@
+[package]
+name = "mc-icon-gen"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.80"
+description = "One-off generator for the MightyClicker logo/icon (PNG set + ICO)"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "mc-icon-gen"
+path = "src/main.rs"
+
+[dependencies]
+png = "0.18"

@@ -1,0 +1,51 @@
+# MightyClicker configuration.
+# Location: %APPDATA%\MightyClicker\config.toml
+# Key names: single letters, digits, F1-F24, Space, Enter, Esc, Backspace, Tab, Ctrl, Shift, Alt,
+# LCtrl/RCtrl/LShift/RShift/LAlt/RAlt, LWin/RWin, arrows (Up/Down/Left/Right), Insert/Delete/Home/End,
+# PageUp/PageDown, NumLock, Num0-Num9, NumAdd/NumSubtract/NumMultiply/NumDivide/NumDecimal,
+# and symbols ; = , - . / ` [ ] \ ' <> (by character or by name such as "Semicolon").
+# Everything the app changes from its UI is written back to this file.
+
+# Global on/off key. Works in every window, edge-triggered (holding it does not toggle repeatedly).
+toggle_key = "F2"
+
+[autoclicker]
+enabled = true
+# false: clicks at the rate below. true: no artificial rate limit (bounded by what the
+# system input pipeline accepts stably).
+unlimited = false
+# Clicks per second while the left mouse button is held. 1..1000.
+cps = 100
+
+[remap]
+enabled = true
+# Physical key -> key sent to the game instead. Press and hold work; the source key never reaches the game.
+binds = [
+    { from = "E", to = "5" },
+    { from = "X", to = "6" },
+    { from = "C", to = "7" },
+]
+
+[target]
+# Modify input only while a target window is in the foreground.
+active_window_only = true
+# Executable file names that identify the target application (checked by process image
+# path, not window title).
+processes = ["RobloxPlayerBeta.exe"]
+
+[ui]
+# Interface language, "en" or "ru".
+language = "en"
+# Start hidden in the tray.
+start_minimized = false
+# Small always-on-top status indicator in the bottom-right corner above the taskbar.
+overlay = true
+
+[tray]
+# What the window's close button does:
+#   "disable-and-hide"  turn everything off, then hide to the tray (default)
+#   "hide"              hide to the tray, keep the current state
+#   "exit"              quit the application
+close_action = "disable-and-hide"
+# The minimize button hides the window to the tray instead of minimizing it.
+minimize_to_tray = true

@@ -1,0 +1,415 @@
+import { ScrollView } from "std-widgets.slint";
+import { Palette } from "palette.slint";
+import { Divider, MCToggle, MCButton, MCCloseButton, MCKeyCap, MCSlider } from "widgets.slint";
+
+export struct BindRow { from: string, to: string }
+
+export struct DiagStats {
+    cps: string,
+    clicks: string,
+    after-stop: string,
+    first-click: string,
+    stop: string,
+    intervals: string,
+    cpu: string,
+    memory: string,
+    state-changes: string,
+    remapped: string,
+}
+
+export global App {
+    // ---- state, written by Rust from the engine's atomics ----
+    in-out property <int> state: 0;                 // 0 disabled, 1 active, 2 suspended
+    in-out property <bool> target-running: false;
+    in-out property <string> target-name: "Roblox";
+    in-out property <string> toggle-key: "F2";
+    in-out property <bool> clicker-enabled: true;
+    in-out property <bool> unlimited: false;
+    in-out property <float> cps: 100;
+    in-out property <string> cps-text: "100";
+    in-out property <bool> remap-enabled: true;
+    in-out property <bool> active-window-only: true;
+    in-out property <bool> overlay: true;
+    in-out property <bool> ru: false;
+    callback set-ru(bool);
+    out property <string> status: App.state == 1 ? (App.ru ? "Активен" : "Active")
+        : App.state == 2 ? (App.ru ? "Пауза" : "Paused") : (App.ru ? "Выключен" : "Disabled");
+    out property <color> indicator: App.state == 1 ? Palette.active : App.state == 2 ? Palette.suspended : #aba3b9;
+    in-out property <int> capture-slot: -1;         // -1 none; 0 toggle key; 1/2 bind from/to; 3/4 new bind from/to
+    in-out property <int> capture-index: -1;
+    in-out property <string> pending-from: "";
+    in-out property <string> hint: "";
+    in-out property <string> version: "1.0.0";
+    in-out property <[BindRow]> binds;
+    in-out property <DiagStats> diag;
+
+    // ---- commands, handled in Rust ----
+    callback toggle();
+    callback set-clicker-enabled(bool);
+    callback set-unlimited(bool);
+    callback set-cps(float);
+    callback set-remap-enabled(bool);
+    callback set-active-window-only(bool);
+    callback set-overlay(bool);
+    callback capture-key(int, int);
+    callback cancel-capture();
+    callback remove-bind(int);
+    callback reset-settings();
+    callback show-window();
+    callback show-diagnostics();
+    callback quit();
+}
+
+component Card inherits Rectangle {
+    background: Palette.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Palette.border;
+}
+
+component Label inherits Text {
+    color: Palette.text;
+    vertical-alignment: center;
+    font-weight: 600;
+    overflow: elide;
+}
+
+component Sub inherits Label {
+    color: Palette.text-dim;
+    font-size: 12px;
+    font-weight: 400;
+}
+
+component Glyph inherits Path {
+    width: 20px;
+    height: 20px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: Palette.accent-hover;
+    stroke-width: 1.65px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+component Header inherits HorizontalLayout {
+    height: 66px;
+    padding-top: 15px;
+    padding-bottom: 15px;
+    spacing: 10px;
+    Image { source: @image-url("../assets/icon-256.png"); width: 36px; height: 36px; }
+    HorizontalLayout {
+        width: 181px;
+        Label { text: "MIGHTY"; font-family: "Segoe UI Black"; font-italic: true; font-size: 21px; font-weight: 900; }
+        Label { text: "CLICKER"; font-family: "Segoe UI Black"; font-italic: true; font-size: 21px; font-weight: 900; color: Palette.active; }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    Rectangle {
+        width: 92px;
+        Card {
+            width: 92px;
+            height: 32px;
+            border-radius: 9px;
+            Rectangle {
+                x: App.ru ? 47px : 3px;
+                y: 3px;
+                width: 42px;
+                height: 26px;
+                border-radius: 7px;
+                background: #48223a;
+                animate x { duration: 130ms; easing: ease-out; }
+            }
+            for item[i] in ["ENG", "RU"]: Rectangle {
+                x: 2px + i * 44px;
+                width: 44px;
+                Label {
+                    text: item;
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: (i == 1) == App.ru ? Palette.accent-hover : touch.has-hover ? Palette.text : Palette.text-dim;
+                    horizontal-alignment: center;
+                }
+                touch := TouchArea { mouse-cursor: pointer; clicked => { App.set-ru(i == 1); } }
+            }
+        }
+    }
+}
+
+component Status inherits Card {
+    height: 76px;
+    background: @linear-gradient(112deg, App.state == 1 ? #561731 : #2c1c2d, #1d1925 68%);
+    border-color: App.state == 1 ? Palette.accent : #493047;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        padding-top: 15px;
+        padding-bottom: 15px;
+        Rectangle {
+            width: 14px;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: App.indicator.transparentize(0.78);
+                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: App.indicator; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            height: 46px;
+            Label { text: App.status; font-size: 19px; font-weight: 700; }
+            Sub {
+                text: !App.active-window-only ? (App.ru ? "Все приложения" : "All applications")
+                    : App.state == 2 && App.target-running ? (App.ru ? "Перейдите в " : "Switch to ") + App.target-name
+                    : App.target-name + (App.target-running ? (App.ru ? " запущен" : " is running") : (App.ru ? " не запущен" : " is offline"));
+            }
+        }
+        if root.width > 416px: Sub { text: App.ru ? "Вкл / выкл" : "Toggle key"; }
+        Rectangle {
+            width: max(56px, key-size.preferred-width + 16px);
+            MCKeyCap {
+                width: 100%;
+                text: App.toggle-key;
+                capturing: App.capture-slot == 0;
+                clicked => { App.capture-key(0, -1); }
+            }
+            key-size := Text { visible: false; text: App.toggle-key; font-weight: 700; }
+        }
+        Rectangle { width: 38px; MCToggle { checked: App.state != 0; toggled => { App.toggle(); } } }
+    }
+}
+
+component Clicker inherits Card {
+    height: 124px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        HorizontalLayout {
+            height: 24px;
+            spacing: 9px;
+            Rectangle { width: 20px; Glyph { commands: "M5 9 Q5 2 12 2 Q19 2 19 9 L19 15 Q19 22 12 22 Q5 22 5 15 Z M12 6 L12 10"; } }
+            Label { text: App.ru ? "Автокликер" : "Auto clicker"; font-size: 15px; }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle { width: 38px; MCToggle { checked: App.clicker-enabled; toggled(v) => { App.set-clicker-enabled(v); } } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Label { text: App.unlimited ? "∞" : App.cps-text; color: Palette.accent-hover; font-size: 17px; font-weight: 700; width: 44px; }
+            Sub { text: "CPS"; width: 24px; }
+            MCButton { width: 30px; text: "−"; enabled: !App.unlimited && App.cps > 1; clicked => { App.set-cps(App.cps - 1); } }
+            MCSlider { value: App.cps; enabled: !App.unlimited; changed(v) => { App.set-cps(v); } }
+            MCButton { width: 30px; text: "+"; enabled: !App.unlimited && App.cps < 1000; clicked => { App.set-cps(App.cps + 1); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Sub { text: App.ru ? "Удерживайте ЛКМ" : "Hold left mouse button"; horizontal-stretch: 1; }
+            Sub { text: App.ru ? "Без лимита" : "Unlimited"; }
+            Rectangle { width: 38px; MCToggle { checked: App.unlimited; toggled(v) => { App.set-unlimited(v); } } }
+        }
+    }
+}
+
+component Bindings inherits Card {
+    height: 91px + max(1, App.binds.length) * 40px;
+    VerticalLayout {
+        padding: 16px;
+        padding-bottom: 11px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 30px;
+            spacing: 10px;
+            Rectangle { width: 20px; Glyph { commands: "M2 5 H22 V19 H2 Z M6 9 H7 M11 9 H12 M16 9 H17 M6 12 H7 M11 12 H12 M16 12 H17 M8 15 H15"; } }
+            Label { text: App.ru ? "Назначения" : "Key bindings"; font-size: 15px; horizontal-stretch: 1; }
+            MCButton {
+                width: App.ru ? 94px : 76px;
+                text: App.ru ? "+ Добавить" : "+ Add";
+                primary: true;
+                enabled: App.capture-slot < 0 && App.binds.length < 32;
+                clicked => { App.capture-key(3, -1); }
+            }
+            Rectangle { width: 38px; MCToggle { checked: App.remap-enabled; toggled(v) => { App.set-remap-enabled(v); } } }
+        }
+        HorizontalLayout {
+            height: 18px;
+            spacing: 10px;
+            Sub { text: App.ru ? "Нажатие" : "Press"; horizontal-alignment: center; horizontal-stretch: 1; }
+            Rectangle { width: 22px; }
+            Sub { text: App.ru ? "В игре" : "Send"; horizontal-alignment: center; horizontal-stretch: 1; }
+            Rectangle { width: 30px; }
+        }
+        for bind[i] in App.binds: HorizontalLayout {
+            height: 32px;
+            spacing: 10px;
+            MCKeyCap { text: bind.from; capturing: App.capture-slot == 1 && App.capture-index == i; clicked => { App.capture-key(1, i); } }
+            Rectangle { width: 22px; Glyph { stroke: Palette.text-dim; commands: "M4 12 H20 M14 6 L20 12 L14 18"; } }
+            MCKeyCap { text: bind.to; capturing: App.capture-slot == 2 && App.capture-index == i; clicked => { App.capture-key(2, i); } }
+            MCCloseButton { enabled: App.capture-slot < 0; clicked => { App.remove-bind(i); } }
+        }
+        if App.binds.length == 0: Sub {
+            text: App.ru ? "Добавьте первую пару клавиш" : "Add your first key pair";
+            height: 32px;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component Options inherits Card {
+    height: 58px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 10px;
+        Label { text: App.ru ? "Только " + App.target-name : App.target-name + " only"; horizontal-stretch: 1; }
+        Rectangle { width: 38px; MCToggle { checked: App.active-window-only; toggled(v) => { App.set-active-window-only(v); } } }
+        Rectangle { width: 1px; Rectangle { height: 22px; background: Palette.border; } }
+        Label { text: App.ru ? "Оверлей" : "Overlay"; horizontal-stretch: 1; horizontal-alignment: center; }
+        Rectangle { width: 38px; MCToggle { checked: App.overlay; toggled(v) => { App.set-overlay(v); } } }
+    }
+}
+
+component Footer inherits Rectangle {
+    height: 55px;
+    if App.capture-slot < 0 && App.hint == "": HorizontalLayout {
+        padding-top: 12px;
+        padding-bottom: 13px;
+        spacing: 8px;
+        Sub { text: "v" + App.version; horizontal-stretch: 1; }
+        MCButton { width: 76px; text: App.ru ? "Сброс" : "Reset"; clicked => { App.reset-settings(); } }
+        MCButton { width: 114px; text: App.ru ? "Диагностика" : "Diagnostics"; clicked => { App.show-diagnostics(); } }
+    }
+    if App.capture-slot >= 0 || App.hint != "": HorizontalLayout {
+        padding-top: 12px;
+        padding-bottom: 13px;
+        spacing: 6px;
+        Label {
+            text: App.capture-slot < 0 ? App.hint
+                : App.capture-slot == 3 ? (App.ru ? "Нажмите исходную клавишу" : "Press the source key")
+                : App.capture-slot == 4 ? App.pending-from + "  →  " + (App.ru ? "Нажмите целевую клавишу" : "Press the output key")
+                : (App.ru ? "Нажмите новую клавишу" : "Press a new key");
+            horizontal-stretch: 1;
+            color: Palette.accent-hover;
+            wrap: word-wrap;
+        }
+        if App.capture-slot >= 0: MCButton {
+            width: 100px;
+            text: App.ru ? "Отмена · Esc" : "Cancel · Esc";
+            clicked => { App.cancel-capture(); }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "MightyClicker";
+    icon: @image-url("../assets/icon-256.png");
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+    preferred-width: 508px;
+    preferred-height: 632px;
+    min-width: 374px;
+    min-height: 292px;
+    background: Palette.bg;
+    private property <length> margin: self.width < 430px ? 12px : 20px;
+    private property <length> panel: min(self.width - 2 * self.margin, 1080px);
+    private property <bool> wide: self.panel >= 760px;
+    Header { width: root.panel; y: 0px; }
+    ScrollView {
+        y: 66px;
+        height: root.height - 121px;
+        width: 100%;
+        content-width: self.visible-width;
+        content-height: max(binds.y + binds.height, settings.y + settings.height) + 2px;
+        horizontal-scrollbar-policy: always-off;
+        mouse-drag-pan-enabled: false;
+        Status { y: 0px; width: root.panel; }
+        clicker := Clicker {
+            x: (root.width - root.panel) / 2;
+            y: 88px;
+            width: root.wide ? (root.panel - 12px) * 0.46 : root.panel;
+        }
+        binds := Bindings {
+            x: root.wide ? clicker.x + clicker.width + 12px : clicker.x;
+            width: root.wide ? root.panel - clicker.width - 12px : root.panel;
+            y: root.wide ? clicker.y : clicker.y + clicker.height + 12px;
+        }
+        settings := Options {
+            x: clicker.x;
+            width: clicker.width;
+            y: root.wide ? clicker.y + clicker.height + 12px : binds.y + binds.height + 12px;
+        }
+    }
+    Footer { y: root.height - self.height; width: root.panel; }
+}
+
+export component TrayIcon inherits SystemTrayIcon {
+    icon: @image-url("../assets/icon-256.png");
+    title: "MightyClicker";
+    tooltip: "MightyClicker · " + App.status + " (" + App.toggle-key + ")";
+    clicked => { App.show-window(); }
+    Menu {
+        MenuItem { title: App.ru ? "Открыть MightyClicker" : "Open MightyClicker"; activated => { App.show-window(); } }
+        MenuItem {
+            title: (App.state == 0 ? (App.ru ? "Включить" : "Enable") : (App.ru ? "Выключить" : "Disable")) + " (" + App.toggle-key + ")";
+            activated => { App.toggle(); }
+        }
+        MenuItem { title: App.ru ? "Диагностика" : "Diagnostics"; activated => { App.show-diagnostics(); } }
+        MenuSeparator { }
+        MenuItem { title: App.ru ? "Выход" : "Exit"; activated => { App.quit(); } }
+    }
+}
+
+component DiagRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    height: 26px;
+    spacing: 6px;
+    Sub { text: root.label; }
+    Label {
+        text: root.value;
+        font-family: "Consolas";
+        font-size: 12px;
+        horizontal-stretch: 1;
+        horizontal-alignment: right;
+    }
+}
+
+export component DiagnosticsWindow inherits Window {
+    title: "MightyClicker — " + (App.ru ? "Диагностика" : "Diagnostics");
+    icon: @image-url("../assets/icon-256.png");
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+    preferred-width: 540px;
+    preferred-height: 476px;
+    min-width: 374px;
+    min-height: 268px;
+    background: Palette.bg;
+    ScrollView {
+        content-width: self.visible-width;
+        content-height: list.preferred-height;
+        horizontal-scrollbar-policy: always-off;
+        list := VerticalLayout {
+            width: root.width;
+            height: self.preferred-height;
+            padding: 20px;
+            spacing: 5px;
+            Label { text: App.ru ? "Диагностика" : "Diagnostics"; font-size: 19px; height: 28px; }
+            Sub {
+                text: App.ru ? "Задержки внутри приложения без учёта реакции игры." : "Internal timing excludes the game's response time.";
+                wrap: word-wrap;
+            }
+            Divider {}
+            DiagRow { label: App.ru ? "Текущий CPS" : "Current CPS"; value: App.diag.cps; }
+            DiagRow { label: App.ru ? "Клики / серии" : "Clicks / series"; value: App.diag.clicks; }
+            DiagRow { label: App.ru ? "После остановки" : "After stop"; value: App.diag.after-stop; }
+            DiagRow { label: App.ru ? "Переназначено" : "Remapped events"; value: App.diag.remapped; }
+            Divider {}
+            Label { text: App.ru ? "Задержки, мс" : "Latency, ms"; color: Palette.accent-hover; height: 26px; }
+            DiagRow { label: App.ru ? "Первый клик" : "First click"; value: App.diag.first-click; }
+            DiagRow { label: App.ru ? "Остановка" : "Stop"; value: App.diag.stop; }
+            DiagRow { label: App.ru ? "Интервал" : "Interval"; value: App.diag.intervals; }
+            Divider {}
+            DiagRow { label: "CPU"; value: App.diag.cpu; }
+            DiagRow { label: App.ru ? "Память" : "Memory"; value: App.diag.memory; }
+            DiagRow { label: App.ru ? "Смены состояния" : "State changes"; value: App.diag.state-changes; }
+        }
+    }
+}

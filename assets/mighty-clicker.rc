@@ -1,0 +1,27 @@
+// Windows resources for MightyClicker.exe: application icon + version info.
+1 ICON "mighty-clicker.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "MightyClicker - hold autoclicker and key remapper"
+            VALUE "FileVersion", "1.0.0"
+            VALUE "InternalName", "MightyClicker"
+            VALUE "OriginalFilename", "MightyClicker.exe"
+            VALUE "ProductName", "MightyClicker"
+            VALUE "ProductVersion", "1.0.0"
+            VALUE "LegalCopyright", "MIT License"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

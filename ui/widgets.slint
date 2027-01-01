@@ -1,0 +1,171 @@
+// Custom minimal widgets (no std-widgets dependency, consistent look in both windows).
+import { Palette } from "palette.slint";
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Palette.border;
+}
+
+export component MCToggle inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 38px;
+    height: 22px;
+    border-radius: self.height / 2;
+    background: !root.enabled ? Palette.track : root.checked ? (ta.has-hover ? Palette.accent-hover : Palette.accent) : (ta.has-hover ? #655d73 : Palette.track);
+    animate background { duration: Palette.anim; }
+    opacity: root.enabled ? 1 : 0.45;
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+    Rectangle {
+        x: root.checked ? root.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Palette.knob;
+        animate x { duration: Palette.anim; easing: ease-out; }
+    }
+}
+
+export component MCButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.primary || ta.has-hover ? Palette.accent : Palette.border;
+    background: !root.enabled ? Palette.surface
+        : root.primary ? (ta.has-hover ? #632344 : #3b1b31)
+        : (ta.has-hover ? Palette.surface-hover : Palette.surface);
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+    opacity: root.enabled ? 1 : 0.45;
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.primary ? Palette.accent-hover : Palette.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// Close/remove icon drawn from geometry (no dependence on font glyphs).
+export component MCCloseButton inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 30px;
+    height: 30px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: ta.has-hover && root.enabled ? Palette.accent : transparent;
+    background: ta.has-hover && root.enabled ? Palette.surface-hover : Palette.surface;
+    opacity: root.enabled ? 1 : 0.45;
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Path {
+        x: (parent.width - 10px) / 2;
+        y: (parent.height - 10px) / 2;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 2 2 L 8 8 M 8 2 L 2 8";
+        stroke: ta.has-hover ? Palette.accent-hover : Palette.text-dim;
+        stroke-width: 1.4px;
+    }
+}
+
+export component MCKeyCap inherits Rectangle {
+    in property <string> text;
+    in property <bool> capturing;
+    callback clicked();
+    height: 32px;
+
+    horizontal-stretch: 1;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: root.capturing ? Palette.accent : ta.has-hover ? Palette.accent-hover : #403a4b;
+    background: root.capturing ? #511b38 : ta.has-hover ? #372839 : #26232f;
+    animate background, border-color { duration: 110ms; }
+    Text {
+        text: root.capturing ? "•••" : root.text;
+        font-size: 13px;
+        font-weight: 700;
+        color: root.capturing ? Palette.accent-hover : Palette.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component MCSlider inherits Rectangle {
+    in property <float> value;
+    in property <float> minimum: 1;
+    in property <float> maximum: 1000;
+    in property <bool> enabled: true;
+    callback changed(float);
+    height: 28px;
+    horizontal-stretch: 1;
+    property <length> knob: 14px;
+    property <length> track-x: root.knob / 2;
+    property <length> track-w: root.width - root.knob;
+    pure function fraction(v: float) -> float {
+        return Math.clamp((v - root.minimum) / (root.maximum - root.minimum), 0, 1);
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        property <float> at-pointer: Math.round(root.minimum + Math.clamp((self.mouse-x - root.track-x) / root.track-w, 0, 1) * (root.maximum - root.minimum));
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) { root.changed(self.at-pointer); }
+        }
+        moved => {
+            if (self.pressed) { root.changed(self.at-pointer); }
+        }
+    }
+    Rectangle {
+        x: root.track-x;
+        y: (root.height - 4px) / 2;
+        width: root.track-w;
+        height: 4px;
+        border-radius: 2px;
+        background: Palette.track;
+    }
+    Rectangle {
+        x: root.track-x;
+        y: (root.height - 4px) / 2;
+        width: Math.max(4px, root.track-w * root.fraction(root.value));
+        height: 4px;
+        border-radius: 2px;
+        background: root.enabled ? @linear-gradient(90deg, #ff3c51, #ff42b1) : Palette.track;
+
+    }
+    Rectangle {
+        x: root.track-x + root.track-w * root.fraction(root.value) - root.knob / 2;
+        y: (root.height - root.knob) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: root.knob / 2;
+        background: root.enabled ? Palette.knob : Palette.text-dim;
+        border-color: root.enabled ? Palette.accent : Palette.track;
+        border-width: 2px;
+    }
+}
