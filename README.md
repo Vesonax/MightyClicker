@@ -1,21 +1,18 @@
 # MightyClicker
 
-MightyClicker is an unofficial Windows desktop utility for Roblox (Mighty Omega) that combines a hold-to-click autoclicker and a key remapper. It runs in the background, lives in the system tray and by default only clicks and remaps keys while Roblox is in the foreground.
-
-I made it for Mighty Omega, where combat needs repeated left clicks at a steady rate and fast access to three skills bound to `5`, `6`, `7`. Doing that on the keyboard directly is awkward and tiring; other autoclickers I tried either clicked outside the game, kept firing after I let go of the mouse, got stuck when switching windows or came with bloat I did not want running next to a game. I wanted a small native tool that clicks only while I physically hold the mouse button, turns `E` / `X` / `C` into `5` / `6` / `7` cleanly, shuts off immediately when I switch away from Roblox and can be toggled from anywhere with one key.
-
-Everything goes through standard Win32 input APIs (`SendInput` and low-level input hooks). No DLL injection, no reading or writing game memory, no drivers.
+MightyClicker is a Windows utility for Mighty Omega on Roblox. Hold the left mouse button to click repeatedly or enable Dash spam and hold Q to dash. Press F2 to turn the tool on or off.
 
 ## Features
 
 - **Hold-to-click autoclicker**: clicks while the physical left mouse button is held and stops on release, on window switch or on toggle. Configurable CPS (1–1000) and an Unlimited mode without an artificial rate cap.
+- **Dash spam** — hold Q for repeated Q presses. Set 1–1000 presses per second or select Unlimited independently of the mouse. The default is off at 20 Q/s. Release Q to stop. After switching windows or disabling the tool, press Q again to restart.
 - **Key remapping**: default binds are `E → 5`, `X → 6`, `C → 7`. Press and hold work: holding `E` sends and holds `5`, releasing `E` releases `5`. Several binds can be held at once, and they can be edited in the window by clicking a key cap and pressing a key (Esc cancels).
 - **Global toggle key**: `F2` by default, remappable, edge-triggered so holding it does not toggle repeatedly. Works regardless of focus.
 - **Active-window restriction**: input is modified only while a window belonging to a configured process (default `RobloxPlayerBeta.exe`) is in the foreground, visible and not minimized. The process name is checked, not the window title. Leaving Roblox suspends the tool, stops any click series and releases any keys it pressed. Returning to Roblox does not resume old clicks or keys.
-- **Three states**: `Disabled`, `Active` (enabled and target window focused, or window restriction off), `Suspended` (enabled, but target window is not focused). One component owns the state; the window, tray, overlay and CLI all read the same state.
+- **Three states**: `Disabled`, `Active` (enabled and target window focused, or window restriction off), `Suspended` (enabled, but target window is not focused).
 - **Overlay** — a translucent status indicator sits just above the taskbar on the game monitor. The bright pink outline marks active input, amber means paused and grey means disabled. Click it to toggle without leaving the game.
 - **System tray**: the tooltip shows the state. Menu items open the window, toggle the tool, open diagnostics or exit. Close button behaviour is explicit (by default it turns the tool off and hides the window to the tray).
-- **Diagnostics window**: actual CPS, click and series counts, events emitted after stop, remapped key count, first-click and stop latency (mean / p50 / p95 / max), click intervals, CPU and private memory. Timestamps use `QueryPerformanceCounter`.
+- **Diagnostics window**: actual CPS, Q presses per second, total Q presses, click and series counts, events emitted after stop, remapped key count, first-click and stop latency (mean / p50 / p95 / max), click intervals, CPU and private memory. Timestamps use `QueryPerformanceCounter`.
 - **TOML configuration**: stored at `%APPDATA%\MightyClicker\config.toml`. Validated on load, saved atomically. If the file is corrupt, it is backed up next to the original and replaced with defaults. The Reset button restores defaults and keeps the selected language.
 
 ![MightyClicker desktop interface](docs/interface.png)
@@ -27,6 +24,8 @@ Everything goes through standard Win32 input APIs (`SendInput` and low-level inp
 3. Use **ENG / RU** to change the interface language. English is the default.
 4. Click either side of a binding, then press a key. **Add** takes two consecutive presses. **Esc** cancels. The editor works with Roblox closed or in the background, including when the clicker and remapper are disabled. Reusing an input key shows a warning and keeps the existing rows.
 5. Press **F2** or use the main switch to enable. By default the indicator stays amber until you focus Roblox. To change the toggle key, click its label next to the switch.
+
+Click the CPS or Q/s value and type a number from 1 to 1000. Press **Enter** or click elsewhere to save. **Esc** cancels the edit. Turn off Unlimited to edit the rate.
 
 The editor switches from a single column to two columns as it widens. Scroll to access additional bindings on smaller screens. Windows display scaling is applied per monitor. The overlay follows the visible game window, falling back to the editor display. With the window restriction off, it follows the foreground application.
 
@@ -54,6 +53,11 @@ toggle_key = "F2"
 enabled = true
 unlimited = false
 cps = 100
+
+[dash]
+enabled = false
+unlimited = false
+presses_per_second = 20
 
 [remap]
 enabled = true

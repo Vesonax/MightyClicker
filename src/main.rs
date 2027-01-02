@@ -1,12 +1,3 @@
-//! MightyClicker — hold autoclicker and key remapper for Roblox (Mighty Omega).
-//!
-//! Threads:
-//! - main thread: Slint UI event loop (main window, tray icon, diagnostics window)
-//! - `input-hooks`: Win32 low-level keyboard/mouse hooks, foreground tracking, IPC window
-//! - `clicker`: continues click series started by the hook thread
-//!
-//! Use standard input automation only (`SendInput`). No injection, no memory access.
-
 #![windows_subsystem = "windows"]
 
 #[macro_use]
@@ -203,6 +194,7 @@ fn main() {
     );
     let hooks = engine::hooks::spawn(engine.clone());
     let clicker = engine::clicker::spawn(engine.clone());
+    let dash = engine::clicker::spawn_dash(engine.clone());
     let key_sender = engine::clicker::spawn_key_sender(engine.clone());
 
     match engine.wait_hook_status(Duration::from_secs(10)) {
@@ -211,6 +203,7 @@ fn main() {
             crate::errorlog!("fatal: {e}");
             engine.request_quit();
             let _ = clicker.join();
+            let _ = dash.join();
             let _ = hooks.join();
             let _ = key_sender.join();
             show_box(
@@ -226,7 +219,9 @@ fn main() {
             crate::errorlog!("fatal: hook thread did not start in time");
             engine.request_quit();
             let _ = clicker.join();
+            let _ = dash.join();
             let _ = hooks.join();
+            let _ = key_sender.join();
             show_box(
                 "Поток обработки ввода не запустился. Подробности в журнале.",
                 false,
@@ -238,9 +233,9 @@ fn main() {
     let start_hidden = engine.config().ui.start_minimized;
     let ui_result = ui::run(engine.clone(), start_hidden);
 
-    // Orderly shutdown: stop the clicker and key sender, tell the hook thread to quit.
     engine.request_quit();
     let _ = clicker.join();
+    let _ = dash.join();
     let _ = key_sender.join();
     let deadline = Instant::now() + Duration::from_secs(3);
     while !hooks.is_finished() && Instant::now() < deadline {

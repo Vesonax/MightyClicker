@@ -1,10 +1,3 @@
-//! Input hook thread.
-//!
-//! Owns the `WH_KEYBOARD_LL` / `WH_MOUSE_LL` hooks, the foreground-window tracker
-//! (`EVENT_SYSTEM_FOREGROUND`) and the hidden IPC window that second instances and
-//! the command line talk to. All application-state transitions happen on this thread,
-//! inside `HookState`.
-
 use std::cell::RefCell;
 use std::sync::atomic::Ordering::{AcqRel, Release};
 use std::sync::{Arc, OnceLock};
@@ -78,8 +71,6 @@ pub fn send_command(cmd: super::IpcCommand) -> bool {
     }
 }
 
-// ------------------------------------------------------------------ state
-
 /// State owned exclusively by the hook thread.
 struct HookState {
     engine: Arc<Engine>,
@@ -92,6 +83,7 @@ struct HookState {
     synth_down: [bool; 256],
     /// Physical LMB is down and its events are being suppressed (click series may run).
     lmb_down: bool,
+    dash_held: bool,
     last_fg: HWND,
     shut_down: bool,
     trace: Vec<TraceEntry>,
@@ -99,16 +91,18 @@ struct HookState {
 
 impl HookState {
     fn new() -> Self {
+        Self::with_engine(ENGINE.get().expect("hook engine").clone())
+    }
+
+    fn with_engine(engine: Arc<Engine>) -> Self {
         Self {
-            engine: ENGINE
-                .get()
-                .expect("ENGINE set before thread start")
-                .clone(),
+            engine,
             down: [false; 256],
             captured: [false; 256],
             owned: [None; 256],
             synth_down: [false; 256],
             lmb_down: false,
+            dash_held: false,
             last_fg: HWND::default(),
             shut_down: false,
             trace: Vec::new(),
@@ -145,9 +139,10 @@ impl HookState {
         }
     }
 
-    // -------------------------------------------------------- foreground
-
     fn on_foreground(&mut self, hwnd: HWND, now: u64) {
+        if hwnd != self.last_fg {
+            self.engine.dash.end();
+        }
         if hwnd != self.last_fg && win::own_window(hwnd) {
             self.release_all_synth(now);
             if self.lmb_down {
@@ -176,8 +171,6 @@ impl HookState {
         }
     }
 
-    // ------------------------------------------------------ state machine
-
     fn recompute(&mut self, now: u64) {
         let e = self.engine.clone();
         let new = if !e.enabled() {
@@ -187,6 +180,13 @@ impl HookState {
         } else {
             AppState::Active
         };
+        if new != AppState::Active || !e.dash.enabled() {
+            e.dash.end();
+        }
+        if self.lmb_down && !e.mouse.enabled() {
+            self.lmb_down = false;
+            self.stop_series(now);
+        }
         let old = e.state.swap(new as u8, AcqRel);
         if old as u8 == new as u8 {
             return;
@@ -224,6 +224,7 @@ impl HookState {
             return;
         }
         self.shut_down = true;
+        self.engine.dash.end();
         self.engine.enabled.store(false, Release);
         if self.lmb_down {
             self.lmb_down = false;
@@ -232,8 +233,6 @@ impl HookState {
         self.release_all_synth(now);
         self.engine.state.store(AppState::Disabled as u8, Release);
     }
-
-    // ----------------------------------------------------------- keyboard
 
     /// Returns `true` to suppress the physical event.
     fn on_key(&mut self, vk: Vk, down: bool, now: u64) -> bool {
@@ -257,11 +256,17 @@ impl HookState {
             self.trace(tk::CAPTURE, vk, 0, now);
             return true;
         }
+        if vk == crate::keys::VK_Q && self.dash_key(down, repeat, editing) {
+            return true;
+        }
         if !down {
             if let Some(target) = self.owned[idx].take() {
                 self.release_target(target, now);
                 return true;
             }
+            return false;
+        }
+        if editing && e.editing_rate.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
         if vk == e.toggle_key() {
@@ -287,6 +292,27 @@ impl HookState {
         true
     }
 
+    fn dash_key(&mut self, down: bool, repeat: bool, editing: bool) -> bool {
+        if self.dash_held {
+            if !down {
+                self.dash_held = false;
+                self.engine.dash.end();
+            }
+            return true;
+        }
+        if !down
+            || repeat
+            || editing
+            || self.engine.state() != AppState::Active
+            || !self.engine.dash.enabled()
+        {
+            return false;
+        }
+        self.dash_held = true;
+        self.engine.dash.begin();
+        true
+    }
+
     fn release_target(&mut self, target: Vk, now: u64) {
         let still_held = self.owned.contains(&Some(target));
         if !still_held && self.synth_down[target as usize] {
@@ -307,15 +333,13 @@ impl HookState {
         }
     }
 
-    // -------------------------------------------------------------- mouse
-
     /// Returns `true` to suppress the physical event.
     fn on_mouse(&mut self, message: u32, now: u64) -> bool {
         self.check_foreground(now);
         let e = &self.engine;
         match message {
             WM_LBUTTONDOWN => {
-                if e.state() == AppState::Active && e.clicker_on() {
+                if e.state() == AppState::Active && e.mouse.enabled() {
                     self.lmb_down = true;
                     self.start_series(now);
                     true
@@ -337,15 +361,10 @@ impl HookState {
         }
     }
 
-    /// Physical LMB down: send the first click right here (lowest latency), then hand
-    /// the series over to the clicker thread.
     fn start_series(&mut self, now: u64) {
-        // Never call SendInput from inside a low-level hook: it blocks this thread until
-        // the injected event traverses the hook chain (including this very hook), which
-        // delays delivery of your physical button release. Hand off immediately instead.
         self.trace(tk::PDOWN, 0, 0, now);
         self.engine.diag.on_press(now);
-        self.engine.begin_click_series(now);
+        self.engine.mouse.begin();
     }
 
     /// Physical LMB up (or any transition out of ACTIVE): stop the series now.
@@ -353,8 +372,8 @@ impl HookState {
         let e = self.engine.clone();
         self.trace(tk::PUP, 0, 0, now);
         e.diag.on_release(now);
-        e.end_click_series();
-        if !e.clicker_in_series() {
+        e.mouse.end();
+        if !e.mouse.running.load(std::sync::atomic::Ordering::Acquire) {
             // The clicker thread never woke for this press: nothing left to stop.
             let t = now_ns();
             e.diag.on_stop_ack(t);
@@ -362,8 +381,6 @@ impl HookState {
         }
     }
 }
-
-// ------------------------------------------------------------- callbacks
 
 /// Runs `f` with the hook-thread state if it is available and not borrowed
 /// (never panics inside a Win32 callback; falls back to "pass through").
@@ -474,8 +491,6 @@ unsafe extern "system" fn ipc_proc(
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
-
-// --------------------------------------------------------------- thread
 
 fn register_ipc_class() {
     let class = win::wide(super::IPC_WINDOW_CLASS);
@@ -658,5 +673,80 @@ fn message_loop(engine: &Arc<Engine>) {
         if !engine.hook_alive() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::engine::Options;
+    use std::sync::atomic::Ordering::Acquire;
+
+    fn setup() -> HookState {
+        let mut cfg = Config::default();
+        cfg.dash.enabled = true;
+        let e = Engine::new(
+            cfg,
+            Default::default(),
+            Options {
+                test_input: false,
+                trace_prefix: None,
+            },
+        );
+        e.target_focused.store(true, Release);
+        HookState::with_engine(e)
+    }
+
+    #[test]
+    fn dash_needs_a_fresh_press_after_focus_loss_or_toggle() {
+        let mut h = setup();
+        let e = h.engine.clone();
+        assert!(!h.dash_key(true, false, false));
+        h.set_enabled(true, 1);
+        assert!(!h.dash_key(true, true, false));
+        assert!(!h.dash_key(true, false, true));
+        assert!(h.dash_key(true, false, false));
+        let first = e.dash.generation.load(Acquire);
+        assert!(e.dash.current(first));
+        assert!(h.dash_key(true, true, false));
+        assert!(e.dash.current(first));
+        e.target_focused.store(false, Release);
+        h.recompute(2);
+        assert!(!e.dash.current(first));
+        e.target_focused.store(true, Release);
+        h.recompute(3);
+        assert!(h.dash_key(true, true, false));
+        assert!(!e.dash.current(e.dash.generation.load(Acquire)));
+        assert!(h.dash_key(false, true, false));
+        assert!(h.dash_key(true, false, false));
+        let second = e.dash.generation.load(Acquire);
+        assert_ne!(first, second);
+        assert!(e.dash.current(second));
+        h.set_enabled(false, 4);
+        assert!(!e.dash.current(second));
+        assert!(h.dash_key(false, true, false));
+    }
+
+    #[test]
+    fn dash_and_mouse_stop_independently() {
+        let mut h = setup();
+        h.set_enabled(true, 1);
+        let e = h.engine.clone();
+        e.mouse.begin();
+        let mouse = e.mouse.generation.load(Acquire);
+        assert!(h.dash_key(true, false, false));
+        let dash = e.dash.generation.load(Acquire);
+        assert!(e.mouse.current(mouse) && e.dash.current(dash));
+        assert!(h.dash_key(false, true, false));
+        assert!(!e.dash.current(dash) && e.mouse.current(mouse));
+        assert!(h.dash_key(true, false, false));
+        e.mouse.end();
+        assert!(e.dash.current(e.dash.generation.load(Acquire)));
+        e.update_config(|cfg| cfg.dash.enabled = false);
+        h.recompute(2);
+        assert!(!e.dash.current(e.dash.generation.load(Acquire)));
+        assert!(h.dash_key(false, true, false));
+        assert!(!h.dash_key(true, false, false));
     }
 }

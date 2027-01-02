@@ -1,10 +1,6 @@
-//! Virtual-key names: mapping between Win32 virtual-key codes and the human-readable
-//! names used in the configuration file and the UI.
-//!
-//! Letters and digits use their literal character (`E`, `5`); everything else has a
-//! stable ASCII name (`F2`, `Space`, `LBracket`, `Num0`, ...). Parsing is case-insensitive.
-
 pub type Vk = u32;
+
+pub const VK_Q: Vk = 0x51;
 
 pub const VK_BACK: Vk = 0x08;
 pub const VK_TAB: Vk = 0x09;

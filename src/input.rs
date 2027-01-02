@@ -1,7 +1,3 @@
-//! Synthetic input via `SendInput`. Every event we inject carries `SELF_MAGIC` in
-//! `dwExtraInfo`, which the low-level hooks use (together with the system's injected
-//! flag) to never act on our own output.
-
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MAPVK_VK_TO_VSC_EX,
@@ -99,7 +95,7 @@ pub fn send_click() -> u32 {
 /// Synthetic key event. Uses the virtual key for the message and the mapped scan code
 /// so that both window messages and raw input carry consistent data.
 #[inline]
-pub fn send_key(vk: Vk, down: bool) -> u32 {
+fn key_input(vk: Vk, down: bool) -> INPUT {
     let sc = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) };
     let sc_ex = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX) };
     let mut flags = 0u32;
@@ -109,7 +105,7 @@ pub fn send_key(vk: Vk, down: bool) -> u32 {
     if !down {
         flags |= KEYEVENTF_KEYUP.0;
     }
-    let input = INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -120,6 +116,21 @@ pub fn send_key(vk: Vk, down: bool) -> u32 {
                 dwExtraInfo: SELF_MAGIC,
             },
         },
-    };
-    unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) }
+    }
+}
+
+pub fn send_key(vk: Vk, down: bool) -> u32 {
+    unsafe { SendInput(&[key_input(vk, down)], size_of::<INPUT>() as i32) }
+}
+
+pub fn send_dash() -> bool {
+    let events = [
+        key_input(crate::keys::VK_Q, true),
+        key_input(crate::keys::VK_Q, false),
+    ];
+    match unsafe { SendInput(&events, size_of::<INPUT>() as i32) } {
+        2 => true,
+        1 => send_key(crate::keys::VK_Q, false) == 1,
+        _ => false,
+    }
 }

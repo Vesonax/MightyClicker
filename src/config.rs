@@ -1,8 +1,3 @@
-//! User configuration (TOML). Plain data + validation/normalisation + load/save.
-//!
-//! File location: `%APPDATA%\MightyClicker\config.toml`. A corrupt file is moved aside
-//! (`config.toml.corrupt-<timestamp>`) and replaced by defaults so the app always starts.
-
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,6 +20,7 @@ pub struct Config {
     /// Global on/off key (single key, e.g. "F2").
     pub toggle_key: String,
     pub autoclicker: Autoclicker,
+    pub dash: Dash,
     pub remap: Remap,
     pub target: Target,
     pub ui: Ui,
@@ -38,6 +34,24 @@ pub struct Autoclicker {
     /// `true` = no artificial CPS limit ("Unlimited" mode).
     pub unlimited: bool,
     pub cps: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dash {
+    pub enabled: bool,
+    pub unlimited: bool,
+    pub presses_per_second: u32,
+}
+
+impl Default for Dash {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            unlimited: false,
+            presses_per_second: 20,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112,6 +126,7 @@ impl Default for Config {
                 unlimited: false,
                 cps: 100,
             },
+            dash: Dash::default(),
             remap: Remap {
                 enabled: true,
                 binds: vec![
@@ -177,6 +192,17 @@ impl Default for Tray {
 pub struct Warning(pub String);
 
 impl Config {
+    pub fn dash_conflict(&self) -> bool {
+        self.dash.enabled
+            && (self.toggle_key == "Q"
+                || (self.remap.enabled
+                    && self
+                        .remap
+                        .binds
+                        .iter()
+                        .any(|b| b.from == "Q" || b.to == "Q")))
+    }
+
     /// Validates and canonicalises the configuration. Invalid values fall back to
     /// defaults/are dropped; every correction is reported as a warning.
     pub fn normalized(mut self) -> (Config, Vec<Warning>) {
@@ -254,6 +280,17 @@ impl Config {
             });
         }
         self.remap.binds = cleaned;
+        self.dash.presses_per_second = self.dash.presses_per_second.clamp(CPS_MIN, CPS_MAX);
+        if self.dash_conflict() {
+            self.dash.enabled = false;
+            warnings.push(Warning(
+                match self.ui.language {
+                    Language::En => "Q is already assigned. Dash spam is off.",
+                    Language::Ru => "Q уже назначена. Спам-дэш выключен.",
+                }
+                .into(),
+            ));
+        }
 
         let mut processes = Vec::new();
         for p in self.target.processes.drain(..) {
@@ -477,6 +514,28 @@ mod tests {
         assert!(!cfg.ui.overlay);
         cfg.ui.language = Language::Ru;
         assert_eq!(Config::from_toml(&cfg.to_toml()).unwrap(), cfg);
+    }
+
+    #[test]
+    fn dash_settings_and_conflicts() {
+        let mut cfg = Config::from_toml("[autoclicker]\ncps = 314").unwrap();
+        assert!(!cfg.dash.enabled);
+        cfg.dash.enabled = true;
+        cfg.dash.presses_per_second = 0;
+        let (mut cfg, _) = cfg.normalized();
+        assert_eq!(cfg.dash.presses_per_second, 1);
+        assert_eq!(cfg.autoclicker.cps, 314);
+        assert_eq!(Config::from_toml(&cfg.to_toml()).unwrap(), cfg);
+        cfg.dash.presses_per_second = 1001;
+        cfg.remap.binds[0].to = "Q".into();
+        assert!(cfg.dash_conflict());
+        cfg.remap.enabled = false;
+        assert!(!cfg.dash_conflict());
+        cfg.toggle_key = "Q".into();
+        let (cfg, warnings) = cfg.normalized();
+        assert!(!cfg.dash.enabled);
+        assert_eq!(cfg.dash.presses_per_second, 1000);
+        assert!(!warnings.is_empty());
     }
 
     #[test]

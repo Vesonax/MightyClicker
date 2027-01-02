@@ -17,6 +17,13 @@ Copy-Item config/default.toml target/ui-check.toml
 5. Change the toggle key, enable the tool with the game in the background, and edit another binding while paused. Check the tray tooltip and overlay for the new toggle key.
 6. Switch to RU. Reopen the app with the same file. Check language and bindings, open diagnostics, and check the tray menu.
 
+## Rate fields
+
+1. Click the CPS number, type 321 and press Enter. Type 47 in Q/s and click outside. Check both sliders and the saved values.
+2. Enter another speed and press Esc. Clear the field and press Enter. Both actions should keep the last saved value.
+3. Enter 0 and 1345. Expect 1 and 1000. Verify the step buttons, slider and Unlimited switch in each row.
+4. Switch Unlimited off and check that the previous rate returns. Restart and verify both rates.
+
 ## Layout and overlay
 
 - Compare a narrow window with an 850-pixel-wide window at 100% scaling. The cards should reflow, labels and switches should share a center line, and the footer should stay accessible while scrolling.

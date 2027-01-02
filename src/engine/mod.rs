@@ -1,15 +1,3 @@
-//! Engine: shared authoritative state between the input-hook thread, the clicker thread
-//! and the UI/tray threads.
-//!
-//! Ownership rules:
-//! - The **hook thread** is the only writer of the application state (`enabled`,
-//!   `target_focused`, `state`) and of the synthetic-key bookkeeping. Other threads
-//!   *request* changes by posting messages to it (`request_toggle`, ...).
-//! - The **clicker thread** only reads atomics and the two kernel events used for the
-//!   hand-off of a click series (`start_evt`, `stop_evt`).
-//! - The **UI thread** edits the configuration (`set_config`) and polls a snapshot
-//!   of the atomics; it never keeps an independent copy of the state.
-
 pub mod clicker;
 pub mod hooks;
 
@@ -90,6 +78,8 @@ pub struct Options {
 pub struct Runtime {
     pub toggle_key: Vk,
     pub clicker: bool,
+    pub dash: bool,
+    pub dash_period_ns: u64,
     pub remap: bool,
     pub window_only: bool,
     pub period_ns: u64,
@@ -102,6 +92,12 @@ impl Runtime {
         Runtime {
             toggle_key: keys::parse(&cfg.toggle_key).unwrap_or(0x71),
             clicker: cfg.autoclicker.enabled,
+            dash: cfg.dash.enabled,
+            dash_period_ns: if cfg.dash.unlimited {
+                0
+            } else {
+                1_000_000_000 / cfg.dash.presses_per_second.max(1) as u64
+            },
             remap: cfg.remap.enabled,
             window_only: cfg.target.active_window_only,
             period_ns: if cfg.autoclicker.unlimited || cfg.autoclicker.cps == 0 {
@@ -176,6 +172,77 @@ impl Capture {
     }
 }
 
+pub(crate) struct Series {
+    enabled: AtomicBool,
+    period_ns: AtomicU64,
+    running: AtomicBool,
+    // Odd generations represent a held button. Old workers cannot resume on re-press.
+    generation: AtomicU64,
+    start: OwnedHandle,
+    stop: OwnedHandle,
+}
+
+impl Series {
+    fn new(enabled: bool, period_ns: u64) -> Self {
+        let event = || {
+            OwnedHandle::new(
+                unsafe { CreateEventW(None, false, false, None) }.expect("CreateEventW"),
+            )
+            .expect("series event")
+        };
+        Self {
+            enabled: AtomicBool::new(enabled),
+            period_ns: AtomicU64::new(period_ns),
+            running: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            start: event(),
+            stop: event(),
+        }
+    }
+
+    fn configure(&self, enabled: bool, period_ns: u64) {
+        self.period_ns.store(period_ns, Ordering::Relaxed);
+        self.enabled.store(enabled, Ordering::Release);
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    fn begin(&self) {
+        use windows::Win32::System::Threading::ResetEvent;
+        let gen = self.generation.load(Ordering::Relaxed);
+        if gen & 1 == 1 {
+            return;
+        }
+        self.running.store(false, Ordering::Relaxed);
+        unsafe {
+            let _ = ResetEvent(self.stop.get());
+        }
+        self.generation
+            .store(gen.wrapping_add(1), Ordering::Release);
+        unsafe {
+            let _ = SetEvent(self.start.get());
+        }
+    }
+
+    fn end(&self) {
+        let gen = self.generation.load(Ordering::Relaxed);
+        if gen & 1 == 0 {
+            return;
+        }
+        self.generation
+            .store(gen.wrapping_add(1), Ordering::Release);
+        unsafe {
+            let _ = SetEvent(self.stop.get());
+        }
+    }
+
+    fn current(&self, gen: u64) -> bool {
+        gen & 1 == 1 && self.generation.load(Ordering::Acquire) == gen && self.enabled()
+    }
+}
+
 pub struct Engine {
     pub diag: Diagnostics,
     pub test_input: bool,
@@ -193,20 +260,12 @@ pub struct Engine {
 
     // Hot-path mirrors of the configuration (lock-free reads).
     toggle_key: AtomicU32,
-    period_ns: AtomicU64,
-    clicker_on: AtomicBool,
+    mouse: Series,
+    dash: Series,
+    pub dash_count: AtomicU64,
     remap_on: AtomicBool,
     window_only: AtomicBool,
 
-    // Click-series hand-off (hook thread -> clicker thread).
-    click_active: AtomicBool,
-    clicker_in_series: AtomicBool,
-    series_start: AtomicU64,
-    /// Monotonic press generation: incremented on every physical press so a clicker
-    /// iteration can tell an old series apart from a newer one.
-    series_gen: AtomicU64,
-    start_evt: OwnedHandle,
-    stop_evt: OwnedHandle,
     shutdown_evt: OwnedHandle,
 
     hook_thread: AtomicU32,
@@ -214,6 +273,7 @@ pub struct Engine {
 
     // Key capture requested from the UI.
     capture: Mutex<Capture>,
+    pub editing_rate: AtomicBool,
 
     show_window: Mutex<Option<Box<dyn Fn() + Send>>>,
     hide_window: Mutex<Option<Box<dyn Fn() + Send>>>,
@@ -231,22 +291,15 @@ pub struct Engine {
 impl Engine {
     pub fn new(config: Config, config_path: PathBuf, opts: Options) -> Arc<Engine> {
         let runtime = Arc::new(Runtime::from_config(&config));
-        let start_evt = OwnedHandle::new(
-            unsafe { CreateEventW(None, false, false, None) }.expect("CreateEventW"),
-        )
-        .expect("start event");
-        let stop_evt = OwnedHandle::new(
-            unsafe { CreateEventW(None, false, false, None) }.expect("CreateEventW"),
-        )
-        .expect("stop event");
         let shutdown_evt = OwnedHandle::new(
             unsafe { CreateEventW(None, true, false, None) }.expect("CreateEventW"),
         )
         .expect("shutdown event");
         let e = Engine {
             toggle_key: AtomicU32::new(runtime.toggle_key),
-            period_ns: AtomicU64::new(runtime.period_ns),
-            clicker_on: AtomicBool::new(runtime.clicker),
+            mouse: Series::new(runtime.clicker, runtime.period_ns),
+            dash: Series::new(runtime.dash, runtime.dash_period_ns),
+            dash_count: AtomicU64::new(0),
             remap_on: AtomicBool::new(runtime.remap),
             window_only: AtomicBool::new(runtime.window_only),
             diag: Diagnostics::new(),
@@ -259,16 +312,11 @@ impl Engine {
             enabled: AtomicBool::new(false),
             target_focused: AtomicBool::new(false),
             state: AtomicU8::new(AppState::Disabled as u8),
-            click_active: AtomicBool::new(false),
-            clicker_in_series: AtomicBool::new(false),
-            series_start: AtomicU64::new(0),
-            series_gen: AtomicU64::new(0),
-            start_evt,
-            stop_evt,
             shutdown_evt,
             hook_thread: AtomicU32::new(0),
             quitting: AtomicBool::new(false),
             capture: Mutex::default(),
+            editing_rate: AtomicBool::new(false),
             show_window: Mutex::new(None),
             hide_window: Mutex::new(None),
             quit_ui: Mutex::new(None),
@@ -284,8 +332,6 @@ impl Engine {
         Arc::new(e)
     }
 
-    // ---------------------------------------------------------------- config
-
     pub fn config(&self) -> Config {
         self.config
             .lock()
@@ -298,8 +344,8 @@ impl Engine {
         let (cfg, warnings) = cfg.normalized();
         let runtime = Arc::new(Runtime::from_config(&cfg));
         self.toggle_key.store(runtime.toggle_key, Ordering::Relaxed);
-        self.period_ns.store(runtime.period_ns, Ordering::Relaxed);
-        self.clicker_on.store(runtime.clicker, Ordering::Relaxed);
+        self.mouse.configure(runtime.clicker, runtime.period_ns);
+        self.dash.configure(runtime.dash, runtime.dash_period_ns);
         self.remap_on.store(runtime.remap, Ordering::Relaxed);
         self.window_only
             .store(runtime.window_only, Ordering::Relaxed);
@@ -330,8 +376,6 @@ impl Engine {
         }
     }
 
-    // ------------------------------------------------------- hot-path reads
-
     #[inline]
     pub fn state(&self) -> AppState {
         AppState::from_u8(self.state.load(Ordering::Acquire))
@@ -353,11 +397,6 @@ impl Engine {
     }
 
     #[inline]
-    pub fn clicker_on(&self) -> bool {
-        self.clicker_on.load(Ordering::Relaxed)
-    }
-
-    #[inline]
     pub fn remap_on(&self) -> bool {
         self.remap_on.load(Ordering::Relaxed)
     }
@@ -365,11 +404,6 @@ impl Engine {
     #[inline]
     pub fn window_only(&self) -> bool {
         self.window_only.load(Ordering::Relaxed)
-    }
-
-    #[inline]
-    pub fn period_ns(&self) -> u64 {
-        self.period_ns.load(Ordering::Relaxed)
     }
 
     #[inline]
@@ -388,8 +422,6 @@ impl Engine {
         let rt = self.runtime.read().unwrap_or_else(|e| e.into_inner());
         rt.processes.iter().any(|p| p.eq_ignore_ascii_case(&image))
     }
-
-    // ------------------------------------------------ requests (any thread)
 
     fn post_to_hook_thread(&self, msg: u32, wparam: usize) -> bool {
         let tid = self.hook_thread.load(Ordering::Acquire);
@@ -414,10 +446,6 @@ impl Engine {
         }
         unsafe {
             let _ = SetEvent(self.shutdown_evt.get());
-        }
-        self.click_active.store(false, Ordering::Release);
-        unsafe {
-            let _ = SetEvent(self.stop_evt.get());
         }
         self.post_to_hook_thread(WM_APP_QUIT, 0);
         self.invoke_quit_ui();
@@ -459,8 +487,6 @@ impl Engine {
         self.quitting.load(Ordering::Acquire)
     }
 
-    // --------------------------------------------------- hook thread setup
-
     pub fn set_hook_thread(&self, tid: u32) {
         self.hook_thread.store(tid, Ordering::Release);
     }
@@ -480,70 +506,9 @@ impl Engine {
         guard.clone()
     }
 
-    // ------------------------------------------------ click hand-off (hook)
-
-    #[inline]
-    pub(crate) fn begin_click_series(&self, start_ns: u64) {
-        use windows::Win32::System::Threading::ResetEvent;
-        self.click_active.store(false, Ordering::Release);
-        self.series_gen.fetch_add(1, Ordering::Relaxed);
-        self.series_start.store(start_ns, Ordering::Relaxed);
-        self.clicker_in_series.store(false, Ordering::Relaxed);
-        // Clear a stale stop signal from a previous series so the clicker never exits a
-        // fresh press on an old release event.
-        unsafe {
-            let _ = ResetEvent(self.stop_evt.get());
-        }
-        self.click_active.store(true, Ordering::Release);
-        unsafe {
-            let _ = SetEvent(self.start_evt.get());
-        }
-    }
-
-    #[inline]
-    pub(crate) fn end_click_series(&self) {
-        self.click_active.store(false, Ordering::Release);
-        unsafe {
-            let _ = SetEvent(self.stop_evt.get());
-        }
-    }
-
-    #[inline]
-    pub(crate) fn click_active(&self) -> bool {
-        self.click_active.load(Ordering::Acquire)
-    }
-
-    #[inline]
-    pub(crate) fn set_clicker_in_series(&self, v: bool) {
-        self.clicker_in_series.store(v, Ordering::Release);
-    }
-
-    #[inline]
-    pub(crate) fn clicker_in_series(&self) -> bool {
-        self.clicker_in_series.load(Ordering::Acquire)
-    }
-
-    #[inline]
-    pub(crate) fn series_start(&self) -> u64 {
-        self.series_start.load(Ordering::Relaxed)
-    }
-
-    #[inline]
-    pub(crate) fn series_gen(&self) -> u64 {
-        self.series_gen.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn start_event(&self) -> HANDLE {
-        self.start_evt.get()
-    }
-    pub(crate) fn stop_event(&self) -> HANDLE {
-        self.stop_evt.get()
-    }
     pub(crate) fn shutdown_event(&self) -> HANDLE {
         self.shutdown_evt.get()
     }
-
-    // ------------------------------------------------------------- capture
 
     /// Starts capturing the next physical key. `slot` 0 = toggle key, 1/2 = bind
     /// source/target at `index`, 3/4 = new bind source/target.
@@ -589,8 +554,6 @@ impl Engine {
         )
     }
 
-    // -------------------------------------------------------------- UI hook
-
     pub fn set_show_window_hook(&self, f: Box<dyn Fn() + Send>) {
         *self.show_window.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
@@ -620,8 +583,6 @@ impl Engine {
             f();
         }
     }
-
-    // ----------------------------------------------------------- hook liveness
 
     pub fn set_hook_alive(&self, alive: bool) {
         self.hook_alive.store(alive, Ordering::Release);
@@ -690,6 +651,13 @@ mod tests {
     fn unlimited_has_zero_period() {
         let mut cfg = Config::default();
         cfg.autoclicker.unlimited = true;
-        assert_eq!(Runtime::from_config(&cfg).period_ns, 0);
+        let rt = Runtime::from_config(&cfg);
+        assert_eq!(rt.period_ns, 0);
+        assert_eq!(rt.dash_period_ns, 50_000_000);
+        cfg.autoclicker.unlimited = false;
+        cfg.dash.unlimited = true;
+        let rt = Runtime::from_config(&cfg);
+        assert_eq!(rt.dash_period_ns, 0);
+        assert_eq!(rt.period_ns, 10_000_000);
     }
 }

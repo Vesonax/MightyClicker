@@ -17,6 +17,11 @@ unlimited = false
 # Clicks per second while the left mouse button is held. 1..1000.
 cps = 100
 
+[dash]
+enabled = false
+unlimited = false
+presses_per_second = 20
+
 [remap]
 enabled = true
 # Physical key -> key sent to the game instead. Press and hold work; the source key never reaches the game.

@@ -1,10 +1,3 @@
-//! Slint UI glue: binds the `App` global to the engine, runs the polling timers and
-//! implements the window/tray behaviours (close, minimize-to-tray, show).
-//!
-//! The UI never owns application state: every timer tick it *reads* the engine's
-//! authoritative atomics and pushes them into the `App` global only when they differ
-//! from what is currently displayed.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -48,7 +41,7 @@ struct Shared {
 
 #[derive(Default)]
 struct PollState {
-    cps_samples: Vec<(u64, u64)>,
+    cps_samples: Vec<(u64, u64, u64)>,
     proc: ProcSampler,
     hint_until: Option<Instant>,
     pending_from: Option<Vk>,
@@ -145,8 +138,6 @@ pub fn run(engine: Arc<Engine>, start_hidden: bool) -> Result<(), slint::Platfor
     result
 }
 
-// ------------------------------------------------------------------ globals
-
 fn set_hint_text(w: &Weak<AppWindow>, msg: String) {
     if let Some(a) = w.upgrade() {
         a.global::<App>().set_hint(msg.into());
@@ -182,8 +173,19 @@ fn bind_globals(s: &Rc<Shared>) {
             let e = s.engine.clone();
             let s = s.clone();
             g.$setter(move |$v: $ty| {
-                let warnings = e.update_config(|$c: &mut Config| $body);
-                // Show the result of the edit immediately (the periodic poll only follows up).
+                let mut next = e.config();
+                let $c = &mut next;
+                $body;
+                if next.dash_conflict() {
+                    set_hint(&s, if next.ui.language == Language::Ru {
+                        "Q уже занята. Измените назначение или отключите спам-дэш."
+                    } else {
+                        "Q is in use. Change the binding or turn off dash spam."
+                    }.into());
+                    return;
+                }
+                let warnings = e.set_config(next);
+
                 if let Some(a) = s.app.upgrade() {
                     apply(&s.app, warnings);
                     push_config(&s, &a.global::<App>(), &e.config());
@@ -200,10 +202,16 @@ fn bind_globals(s: &Rc<Shared>) {
             schedule_repoll(&s);
         });
     }
+    let engine = s.engine.clone();
+    g.on_edit_rate(move |editing| engine.editing_rate.store(editing, Relaxed));
     config_edit!(on_set_clicker_enabled, bool, |v, c| c.autoclicker.enabled =
         v);
     config_edit!(on_set_unlimited, bool, |v, c| c.autoclicker.unlimited = v);
     config_edit!(on_set_cps, f32, |v, c| c.autoclicker.cps =
+        v.round().clamp(1.0, 1000.0) as u32);
+    config_edit!(on_set_dash_enabled, bool, |v, c| c.dash.enabled = v);
+    config_edit!(on_set_dash_unlimited, bool, |v, c| c.dash.unlimited = v);
+    config_edit!(on_set_dash_rate, f32, |v, c| c.dash.presses_per_second =
         v.round().clamp(1.0, 1000.0) as u32);
     config_edit!(on_set_remap_enabled, bool, |v, c| c.remap.enabled = v);
     config_edit!(on_set_active_window_only, bool, |v, c| c
@@ -309,8 +317,6 @@ fn bind_tray(s: &Rc<Shared>, tray: &TrayIcon) {
     let engine = s.engine.clone();
     g.on_quit(move || engine.request_quit());
 }
-
-// ------------------------------------------------------------------ windows
 
 fn window_hwnd(w: &slint::Window) -> Option<HWND> {
     let handle = w.window_handle();
@@ -465,8 +471,6 @@ unsafe extern "system" fn minimize_proc(
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
-// ------------------------------------------------------------------- timers
-
 fn start_timers(s: &Rc<Shared>) -> Vec<Timer> {
     let mut timers = Vec::new();
     {
@@ -594,11 +598,15 @@ fn push_config(s: &Rc<Shared>, g: &App, cfg: &Config) {
         g.set_unlimited(v)
     });
     set_if_changed(g.get_cps(), cfg.autoclicker.cps as f32, |v| g.set_cps(v));
-    set_if_changed(
-        g.get_cps_text().as_str(),
-        cfg.autoclicker.cps.to_string().as_str(),
-        |v: &str| g.set_cps_text(v.into()),
-    );
+    set_if_changed(g.get_dash_enabled(), cfg.dash.enabled, |v| {
+        g.set_dash_enabled(v)
+    });
+    set_if_changed(g.get_dash_unlimited(), cfg.dash.unlimited, |v| {
+        g.set_dash_unlimited(v)
+    });
+    set_if_changed(g.get_dash_rate(), cfg.dash.presses_per_second as f32, |v| {
+        g.set_dash_rate(v)
+    });
     set_if_changed(g.get_remap_enabled(), cfg.remap.enabled, |v| {
         g.set_remap_enabled(v)
     });
@@ -695,8 +703,12 @@ fn handle_capture(s: &Rc<Shared>, g: &App, slot: u32, index: i32, vk: Vk) {
         }
         _ => return,
     }
-    // Never let normalization silently remove another row during an edit.
-    if cfg
+    if cfg.dash_conflict() {
+        reject(
+            "Q is reserved for dash spam.",
+            "Q используется для спам-дэша.",
+        );
+    } else if cfg
         .remap
         .binds
         .iter()
@@ -750,15 +762,19 @@ fn poll_diag(s: &Rc<Shared>) {
     let total = d.total_clicks();
 
     let mut p = s.poll.borrow_mut();
-    // Actual CPS: click-counter delta over the recent samples (~1.5–3 s window).
+    let dash_total = s.engine.dash_count.load(Relaxed);
     p.cps_samples
-        .retain(|(t, _)| now.saturating_sub(*t) < 3_000_000_000);
-    p.cps_samples.push((now, total));
-    let cps = match (p.cps_samples.first(), p.cps_samples.last()) {
-        (Some(&(t0, c0)), Some(&(t1, c1))) if t1 > t0 => {
-            (c1.saturating_sub(c0)) as f64 * 1e9 / (t1 - t0) as f64
+        .retain(|(t, _, _)| now.saturating_sub(*t) < 3_000_000_000);
+    p.cps_samples.push((now, total, dash_total));
+    let (cps, qps) = match p.cps_samples.first() {
+        Some(&(t, c, q)) if now > t => {
+            let factor = 1e9 / (now - t) as f64;
+            (
+                (total - c) as f64 * factor,
+                (dash_total - q) as f64 * factor,
+            )
         }
-        _ => 0.0,
+        _ => (0.0, 0.0),
     };
     let mut v = Vec::with_capacity(1024);
     d.first_click_lat.copy_recent(512, &mut v);
@@ -771,6 +787,7 @@ fn poll_diag(s: &Rc<Shared>) {
 
     let stats = DiagStats {
         cps: format!("{cps:.0}").into(),
+        dash: format!("{qps:.0} / {dash_total}").into(),
         clicks: format!("{total} / {}", d.series.load(Relaxed)).into(),
         after_stop: d.after_stop.load(Relaxed).to_string().into(),
         first_click: fmt_latency(&first).into(),

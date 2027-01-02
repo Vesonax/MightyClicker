@@ -1,12 +1,13 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "palette.slint";
-import { Divider, MCToggle, MCButton, MCCloseButton, MCKeyCap, MCSlider } from "widgets.slint";
+import { RateInput, MCActionArea, Divider, MCToggle, MCButton, MCCloseButton, MCKeyCap, MCSlider } from "widgets.slint";
 
 export struct BindRow { from: string, to: string }
 
 export struct DiagStats {
     cps: string,
     clicks: string,
+    dash: string,
     after-stop: string,
     first-click: string,
     stop: string,
@@ -18,7 +19,6 @@ export struct DiagStats {
 }
 
 export global App {
-    // ---- state, written by Rust from the engine's atomics ----
     in-out property <int> state: 0;                 // 0 disabled, 1 active, 2 suspended
     in-out property <bool> target-running: false;
     in-out property <string> target-name: "Roblox";
@@ -26,7 +26,9 @@ export global App {
     in-out property <bool> clicker-enabled: true;
     in-out property <bool> unlimited: false;
     in-out property <float> cps: 100;
-    in-out property <string> cps-text: "100";
+    in-out property <bool> dash-enabled;
+    in-out property <bool> dash-unlimited;
+    in-out property <float> dash-rate: 20;
     in-out property <bool> remap-enabled: true;
     in-out property <bool> active-window-only: true;
     in-out property <bool> overlay: true;
@@ -39,15 +41,18 @@ export global App {
     in-out property <int> capture-index: -1;
     in-out property <string> pending-from: "";
     in-out property <string> hint: "";
-    in-out property <string> version: "1.0.0";
+    in-out property <string> version;
     in-out property <[BindRow]> binds;
     in-out property <DiagStats> diag;
 
-    // ---- commands, handled in Rust ----
     callback toggle();
     callback set-clicker-enabled(bool);
     callback set-unlimited(bool);
     callback set-cps(float);
+    callback edit-rate(bool);
+    callback set-dash-enabled(bool);
+    callback set-dash-unlimited(bool);
+    callback set-dash-rate(float);
     callback set-remap-enabled(bool);
     callback set-active-window-only(bool);
     callback set-overlay(bool);
@@ -128,7 +133,7 @@ component Header inherits HorizontalLayout {
                     color: (i == 1) == App.ru ? Palette.accent-hover : touch.has-hover ? Palette.text : Palette.text-dim;
                     horizontal-alignment: center;
                 }
-                touch := TouchArea { mouse-cursor: pointer; clicked => { App.set-ru(i == 1); } }
+                touch := MCActionArea { mouse-cursor: pointer; clicked => { App.set-ru(i == 1); } }
             }
         }
     }
@@ -179,32 +184,50 @@ component Status inherits Card {
     }
 }
 
-component Clicker inherits Card {
-    height: 124px;
+component RepeatCard inherits Card {
+    in property <bool> dash;
+    out property <bool> editing: rate-field.editing;
+    in property <bool> wide;
+    in property <bool> checked;
+    in property <bool> unlimited;
+    in property <float> rate;
+    callback change-rate(float);
+    callback toggle(bool);
+    callback change-limit(bool);
+    height: root.wide ? 134.5px : 124px;
     VerticalLayout {
         padding: 16px;
+        padding-top: root.wide ? 21px : 16px;
+        padding-bottom: root.wide ? 21px : 16px;
         spacing: 10px;
         HorizontalLayout {
             height: 24px;
             spacing: 9px;
-            Rectangle { width: 20px; Glyph { commands: "M5 9 Q5 2 12 2 Q19 2 19 9 L19 15 Q19 22 12 22 Q5 22 5 15 Z M12 6 L12 10"; } }
-            Label { text: App.ru ? "Автокликер" : "Auto clicker"; font-size: 15px; }
+            if root.dash: Rectangle { width: 20px; Glyph { commands: "M3 5 L10 12 L3 19 M12 5 L19 12 L12 19"; } }
+            if !root.dash: Rectangle { width: 20px; Glyph { commands: "M5 9 Q5 2 12 2 Q19 2 19 9 L19 15 Q19 22 12 22 Q5 22 5 15 Z M12 6 L12 10"; } }
+            Label { text: root.dash ? (App.ru ? "Спам-дэш" : "Dash spam") : (App.ru ? "Автокликер" : "Auto clicker"); font-size: 15px; }
             Rectangle { horizontal-stretch: 1; }
-            Rectangle { width: 38px; MCToggle { checked: App.clicker-enabled; toggled(v) => { App.set-clicker-enabled(v); } } }
+            Rectangle { width: 38px; MCToggle { checked: root.checked; toggled(v) => { root.toggle(v); } } }
         }
         HorizontalLayout {
             spacing: 8px;
-            Label { text: App.unlimited ? "∞" : App.cps-text; color: Palette.accent-hover; font-size: 17px; font-weight: 700; width: 44px; }
-            Sub { text: "CPS"; width: 24px; }
-            MCButton { width: 30px; text: "−"; enabled: !App.unlimited && App.cps > 1; clicked => { App.set-cps(App.cps - 1); } }
-            MCSlider { value: App.cps; enabled: !App.unlimited; changed(v) => { App.set-cps(v); } }
-            MCButton { width: 30px; text: "+"; enabled: !App.unlimited && App.cps < 1000; clicked => { App.set-cps(App.cps + 1); } }
+            rate-field := RateInput {
+                value: root.rate;
+                unlimited: root.unlimited;
+                label: root.dash ? (App.ru ? "Нажатий Q в секунду" : "Q presses per second")
+                    : (App.ru ? "Кликов в секунду" : "Clicks per second");
+                committed(v) => { root.change-rate(v); }
+            }
+            Sub { text: root.dash ? (App.ru ? "Q/с" : "Q/s") : "CPS"; width: 24px; }
+            MCButton { width: 30px; text: "−"; enabled: !root.unlimited && root.rate > 1; clicked => { root.change-rate(root.rate - 1); } }
+            MCSlider { value: root.rate; enabled: !root.unlimited; changed(v) => { root.change-rate(v); } }
+            MCButton { width: 30px; text: "+"; enabled: !root.unlimited && root.rate < 1000; clicked => { root.change-rate(root.rate + 1); } }
         }
         HorizontalLayout {
             spacing: 8px;
-            Sub { text: App.ru ? "Удерживайте ЛКМ" : "Hold left mouse button"; horizontal-stretch: 1; }
+            Sub { text: root.dash ? (App.ru ? "Удерживайте Q" : "Hold Q") : (App.ru ? "Удерживайте ЛКМ" : "Hold left mouse button"); horizontal-stretch: 1; }
             Sub { text: App.ru ? "Без лимита" : "Unlimited"; }
-            Rectangle { width: 38px; MCToggle { checked: App.unlimited; toggled(v) => { App.set-unlimited(v); } } }
+            Rectangle { width: 38px; MCToggle { checked: root.unlimited; toggled(v) => { root.change-limit(v); } } }
         }
     }
 }
@@ -304,37 +327,63 @@ export component AppWindow inherits Window {
     default-font-family: "Segoe UI";
     default-font-size: 13px;
     preferred-width: 508px;
-    preferred-height: 632px;
+    preferred-height: 768px;
     min-width: 374px;
     min-height: 292px;
     background: Palette.bg;
     private property <length> margin: self.width < 430px ? 12px : 20px;
     private property <length> panel: min(self.width - 2 * self.margin, 1080px);
     private property <bool> wide: self.panel >= 760px;
+    private property <bool> editing-rate: clicker.editing || dash-card.editing;
+    changed editing-rate => {
+        if self.editing-rate && App.capture-slot >= 0 { App.cancel-capture(); }
+        App.edit-rate(self.editing-rate);
+    }
+    FocusScope { width: 100%; height: 100%; focus-on-tab-navigation: false; }
     Header { width: root.panel; y: 0px; }
     ScrollView {
         y: 66px;
         height: root.height - 121px;
         width: 100%;
         content-width: self.visible-width;
-        content-height: max(binds.y + binds.height, settings.y + settings.height) + 2px;
+        content-height: max(dash-card.y + dash-card.height, settings.y + settings.height) + 2px;
         horizontal-scrollbar-policy: always-off;
         mouse-drag-pan-enabled: false;
         Status { y: 0px; width: root.panel; }
-        clicker := Clicker {
+        clicker := RepeatCard {
+            wide: root.wide;
+            checked: App.clicker-enabled;
+            unlimited: App.unlimited;
+            rate: App.cps;
+            toggle(v) => { App.set-clicker-enabled(v); }
+            change-limit(v) => { App.set-unlimited(v); }
+            change-rate(v) => { App.set-cps(v); }
             x: (root.width - root.panel) / 2;
             y: 88px;
             width: root.wide ? (root.panel - 12px) * 0.46 : root.panel;
         }
+        dash-card := RepeatCard {
+            dash: true;
+            wide: root.wide;
+            x: clicker.x;
+            width: clicker.width;
+            y: clicker.y + clicker.height + 12px;
+            checked: App.dash-enabled;
+            unlimited: App.dash-unlimited;
+            rate: App.dash-rate;
+            toggle(v) => { App.set-dash-enabled(v); }
+            change-limit(v) => { App.set-dash-unlimited(v); }
+            change-rate(v) => { App.set-dash-rate(v); }
+        }
         binds := Bindings {
             x: root.wide ? clicker.x + clicker.width + 12px : clicker.x;
             width: root.wide ? root.panel - clicker.width - 12px : root.panel;
-            y: root.wide ? clicker.y : clicker.y + clicker.height + 12px;
+            y: root.wide ? clicker.y : dash-card.y + dash-card.height + 12px;
         }
         settings := Options {
-            x: clicker.x;
-            width: clicker.width;
-            y: root.wide ? clicker.y + clicker.height + 12px : binds.y + binds.height + 12px;
+            x: binds.x;
+            width: binds.width;
+            y: binds.y + binds.height + 12px;
         }
     }
     Footer { y: root.height - self.height; width: root.panel; }
@@ -378,7 +427,7 @@ export component DiagnosticsWindow inherits Window {
     default-font-family: "Segoe UI";
     default-font-size: 13px;
     preferred-width: 540px;
-    preferred-height: 476px;
+    preferred-height: 508px;
     min-width: 374px;
     min-height: 268px;
     background: Palette.bg;
@@ -399,6 +448,7 @@ export component DiagnosticsWindow inherits Window {
             Divider {}
             DiagRow { label: App.ru ? "Текущий CPS" : "Current CPS"; value: App.diag.cps; }
             DiagRow { label: App.ru ? "Клики / серии" : "Clicks / series"; value: App.diag.clicks; }
+            DiagRow { label: App.ru ? "Q в секунду / всего" : "Q per second / total"; value: App.diag.dash; }
             DiagRow { label: App.ru ? "После остановки" : "After stop"; value: App.diag.after-stop; }
             DiagRow { label: App.ru ? "Переназначено" : "Remapped events"; value: App.diag.remapped; }
             Divider {}
